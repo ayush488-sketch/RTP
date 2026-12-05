@@ -57,7 +57,14 @@ public class RegionManager {
             RegionContainer container = WorldGuard.getInstance().getPlatform().getRegionContainer();
             RegionQuery query = container.createQuery();
             ApplicableRegionSet set = query.getApplicableRegions(BukkitAdapter.adapt(loc));
-            return set != null && set.size() > 0;
+            if (set == null) return false;
+
+            for (ProtectedRegion region : set) {
+                if (region != null && region.getId() != null && !"__global__".equalsIgnoreCase(region.getId())) {
+                    return true;
+                }
+            }
+            return false;
         } catch (Throwable t) {
             plugin.getLogger().warning("Failed WorldGuard region query at location: " + t.getMessage());
             return false;
@@ -90,7 +97,7 @@ public class RegionManager {
             }
 
             Optional<ProtectedRegion> topRegion = set.getRegions().stream()
-                    .filter(r -> r != null && r.getId() != null)
+                    .filter(r -> r != null && r.getId() != null && !"__global__".equalsIgnoreCase(r.getId()))
                     .max(Comparator.comparingInt(ProtectedRegion::getPriority)
                             .thenComparing(ProtectedRegion::getId));
 
@@ -143,5 +150,5 @@ public class RegionManager {
             player.spigot().sendMessage(ChatMessageType.ACTION_BAR, new TextComponent(actionbar));
         }
     }
-                }
-        
+    }
+            
