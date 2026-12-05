@@ -59,6 +59,9 @@ public class RtpPlugin extends JavaPlugin implements CommandExecutor, TabComplet
 
     @Override
     public void onDisable() {
+        if (regionManager != null) {
+            regionManager.shutdown();
+        }
         if (chunkGenManager != null) {
             chunkGenManager.stopGeneration(null, true);
         }
@@ -389,5 +392,5 @@ public class RtpPlugin extends JavaPlugin implements CommandExecutor, TabComplet
         }
         return List.of();
     }
-                        }
-                               
+    }
+                
