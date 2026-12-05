@@ -25,9 +25,15 @@ import java.util.concurrent.ConcurrentHashMap;
 public class TpaManager {
 
     public static class TpaSettingsHolder implements InventoryHolder {
+        private Inventory inventory;
+
+        public void setInventory(Inventory inventory) {
+            this.inventory = inventory;
+        }
+
         @Override
         public Inventory getInventory() {
-            return null;
+            return inventory;
         }
     }
 
@@ -87,6 +93,27 @@ public class TpaManager {
         tpaHereStartLoc.remove(uuid);
         if (task != null) {
             task.cancel();
+        }
+
+        TpaRequest sent = outgoingBySender.remove(uuid);
+        if (sent != null) {
+            if (sent.expiryTask != null) sent.expiryTask.cancel();
+            incomingByTarget.remove(sent.targetId, sent);
+        }
+
+        TpaRequest received = incomingByTarget.remove(uuid);
+        if (received != null) {
+            if (received.expiryTask != null) received.expiryTask.cancel();
+            outgoingBySender.remove(received.senderId, received);
+        }
+    }
+
+    private void cleanupRequest(TpaRequest req) {
+        if (req == null) return;
+        outgoingBySender.remove(req.senderId, req);
+        incomingByTarget.remove(req.targetId, req);
+        if (req.expiryTask != null) {
+            req.expiryTask.cancel();
         }
     }
 
@@ -166,8 +193,10 @@ public class TpaManager {
     public void openSettingsGui(Player player) {
         if (player == null || !player.isOnline()) return;
 
+        TpaSettingsHolder holder = new TpaSettingsHolder();
         String title = plugin.color(plugin.getConfig().getString("gui.tpa-settings-title", "&8&lTPA Settings"));
-        Inventory inv = Bukkit.createInventory(new TpaSettingsHolder(), 27, title);
+        Inventory inv = Bukkit.createInventory(holder, 27, title);
+        holder.setInventory(inv);
 
         ItemStack filler = new ItemStack(Material.GRAY_STAINED_GLASS_PANE);
         ItemMeta fMeta = filler.getItemMeta();
@@ -264,8 +293,7 @@ public class TpaManager {
         BukkitTask expiryTask = Bukkit.getScheduler().runTaskLater(plugin, () -> {
             TpaRequest req = holder[0];
             if (req != null) {
-                outgoingBySender.remove(sender.getUniqueId(), req);
-                incomingByTarget.remove(target.getUniqueId(), req);
+                cleanupRequest(req);
                 if (sender.isOnline()) {
                     sender.sendMessage(plugin.msg("tpa.expired").replace("%player%", target.getName()));
                 }
@@ -322,13 +350,17 @@ public class TpaManager {
 
     public void acceptRequest(Player target) {
         if (target == null) return;
-        TpaRequest req = incomingByTarget.remove(target.getUniqueId());
-        if (req == null || System.currentTimeMillis() >= req.expiresAt) {
+        TpaRequest req = incomingByTarget.get(target.getUniqueId());
+        if (req == null) {
             target.sendMessage(plugin.msg("tpa.no-pending"));
             return;
         }
-        outgoingBySender.remove(req.senderId, req);
-        if (req.expiryTask != null) req.expiryTask.cancel();
+        if (System.currentTimeMillis() >= req.expiresAt) {
+            cleanupRequest(req);
+            target.sendMessage(plugin.msg("tpa.no-pending"));
+            return;
+        }
+        cleanupRequest(req);
 
         Player sender = Bukkit.getPlayer(req.senderId);
         if (sender == null || !sender.isOnline()) {
@@ -353,13 +385,17 @@ public class TpaManager {
 
     public void denyRequest(Player target) {
         if (target == null) return;
-        TpaRequest req = incomingByTarget.remove(target.getUniqueId());
-        if (req == null || System.currentTimeMillis() >= req.expiresAt) {
+        TpaRequest req = incomingByTarget.get(target.getUniqueId());
+        if (req == null) {
             target.sendMessage(plugin.msg("tpa.no-pending"));
             return;
         }
-        outgoingBySender.remove(req.senderId, req);
-        if (req.expiryTask != null) req.expiryTask.cancel();
+        if (System.currentTimeMillis() >= req.expiresAt) {
+            cleanupRequest(req);
+            target.sendMessage(plugin.msg("tpa.no-pending"));
+            return;
+        }
+        cleanupRequest(req);
 
         Player sender = Bukkit.getPlayer(req.senderId);
         String senderName = sender != null ? sender.getName() : "Player";
@@ -368,13 +404,17 @@ public class TpaManager {
 
     public void ignoreRequest(Player target) {
         if (target == null) return;
-        TpaRequest req = incomingByTarget.remove(target.getUniqueId());
-        if (req == null || System.currentTimeMillis() >= req.expiresAt) {
+        TpaRequest req = incomingByTarget.get(target.getUniqueId());
+        if (req == null) {
             target.sendMessage(plugin.msg("tpa.no-pending"));
             return;
         }
-        outgoingBySender.remove(req.senderId, req);
-        if (req.expiryTask != null) req.expiryTask.cancel();
+        if (System.currentTimeMillis() >= req.expiresAt) {
+            cleanupRequest(req);
+            target.sendMessage(plugin.msg("tpa.no-pending"));
+            return;
+        }
+        cleanupRequest(req);
 
         Player sender = Bukkit.getPlayer(req.senderId);
         String senderName = sender != null ? sender.getName() : "Player";
@@ -428,4 +468,4 @@ public class TpaManager {
         activeTpaHereTasks.put(moverId, task);
     }
     }
-    
+                
