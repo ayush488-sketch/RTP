@@ -1,0 +1,29 @@
+# RTP Plugin Configuration
+rtp:
+  min-distance: 500
+  max-distance: 2000
+  countdown-seconds: 5
+  cooldown-seconds: 15
+  blindness-duration-ticks: 140
+  max-safe-attempts: 15
+  overworld-world: "world"
+  nether-world: "world_nether"
+  end-enabled: false
+
+gui:
+  rtp-title: "&8&lRandom Teleport"
+  filler-material: "GRAY_STAINED_GLASS_PANE"
+  overworld-slot: 11
+  nether-slot: 15
+  tpa-settings-title: "&8&lTPA Settings"
+
+tpa:
+  expire-seconds: 120
+  tpahere-countdown-seconds: 5
+
+chunk-loader:
+  radius-blocks: 2500
+  chunks-per-tick: 4
+  min-tps-to-run: 18.5
+  center-world: "world"
+  
