@@ -20,9 +20,9 @@ public class ChunkGenManager {
     private final AtomicInteger generatedCount = new AtomicInteger(0);
     private final AtomicLong runIdCounter = new AtomicLong(0L);
 
-    private long activeRunId = 0L;
+    private volatile long activeRunId = 0L;
+    private volatile boolean running = false;
     private BukkitTask genTask;
-    private boolean running = false;
 
     private int curX = 0;
     private int curZ = 0;
@@ -52,8 +52,8 @@ public class ChunkGenManager {
         int maxInFlight = chunksPerTick * 4;
         double minTps = plugin.getConfig().getDouble("chunk-loader.min-tps-to-run", 18.5D);
 
-        activeRunId = runIdCounter.incrementAndGet();
-        final long currentRun = activeRunId;
+        long currentRun = runIdCounter.incrementAndGet();
+        activeRunId = currentRun;
 
         curX = 0;
         curZ = 0;
@@ -110,7 +110,7 @@ public class ChunkGenManager {
                             generatedCount.incrementAndGet();
                         }
                     });
-                } catch (Throwable ex) {
+                } catch (Exception ex) {
                     plugin.getLogger().warning("Sync error requesting chunk (" + targetX + ", " + targetZ + "): " + ex.getMessage());
                 }
 
@@ -131,7 +131,7 @@ public class ChunkGenManager {
             return;
         }
         running = false;
-        activeRunId++;
+        activeRunId = runIdCounter.incrementAndGet();
         if (genTask != null) {
             genTask.cancel();
             genTask = null;
@@ -141,5 +141,5 @@ public class ChunkGenManager {
             sender.sendMessage(plugin.msg("chunk.stopped"));
         }
     }
-                                                 }
-                    
+            }
+            
