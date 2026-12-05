@@ -11,6 +11,7 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
+import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
@@ -123,6 +124,23 @@ public class PluginListener implements Listener {
         plugin.getRegionManager().checkPlayerRegion(event.getPlayer(), event.getPlayer().getLocation());
     }
 
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onPlayerChangedWorld(PlayerChangedWorldEvent event) {
+        Player player = event.getPlayer();
+
+        plugin.getServer().getScheduler().runTask(plugin, () -> {
+            if (!player.isOnline()) return;
+
+            UUID uuid = player.getUniqueId();
+
+            plugin.getRegionManager().removePlayer(uuid);
+            plugin.getRegionManager().checkPlayerRegion(
+                    player,
+                    player.getLocation()
+            );
+        });
+    }
+
     @EventHandler
     public void onPlayerQuit(PlayerQuitEvent event) {
         UUID uuid = event.getPlayer().getUniqueId();
@@ -131,4 +149,4 @@ public class PluginListener implements Listener {
         plugin.getTpaManager().onPlayerQuit(uuid);
     }
                 }
-                                              
+                
