@@ -1,10 +1,11 @@
-# Custom WorldGuard Region Titles
+# Custom WorldGuard Region Titles (3-Line Display: Title + Subtitle + ActionBar)
 # Add your WorldGuard region IDs under 'regions:' (lowercase region ID).
 # Any unclaimed area automatically uses the 'wilderness:' settings below.
 
 wilderness:
   title: "&a&lWILDERNESS"
-  subtitle: "&2&lFeel the wild &7| &cYou're in danger zone!"
+  subtitle: "&2&lFeel the wild"
+  actionbar: "&cYou're in danger zone!"
   fade-in: 10
   stay: 45
   fade-out: 10
@@ -12,7 +13,8 @@ wilderness:
 regions:
   example-spawn:
     title: "&6&lSPAWN"
-    subtitle: "&aYou're in the safe zone!"
+    subtitle: "&a&lSafe Area"
+    actionbar: "&aYou're in the safe zone!"
     fade-in: 10
     stay: 45
     fade-out: 10
