@@ -84,7 +84,6 @@ public class ChunkGenManager {
                     break;
                 }
 
-                // Stop once spiral moves beyond the configured square chunk boundary
                 if (Math.abs(curX) > maxChunkRadius && Math.abs(curZ) > maxChunkRadius) {
                     if (inFlight.isEmpty()) {
                         int total = completedChunksCount.get();
@@ -152,5 +151,5 @@ public class ChunkGenManager {
             sender.sendMessage(plugin.msg("chunk.stopped"));
         }
     }
-            }
-            
+                                                                               }
+                    
