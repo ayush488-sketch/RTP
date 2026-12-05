@@ -46,7 +46,7 @@ public class RegionManager {
         }
         try {
             RegionContainer container = WorldGuard.getInstance().getPlatform().getRegionContainer();
-            if (container == null) return false;
+            if (container == null) return true;
             RegionQuery query = container.createQuery();
             ApplicableRegionSet set = query.getApplicableRegions(BukkitAdapter.adapt(loc));
             for (ProtectedRegion region : set) {
@@ -56,8 +56,8 @@ public class RegionManager {
             }
             return false;
         } catch (Exception ex) {
-            plugin.getLogger().warning("WorldGuard region check error: " + ex.getMessage());
-            return false;
+            plugin.getLogger().warning("WorldGuard region check error (failing safe): " + ex.getMessage());
+            return true;
         }
     }
 
@@ -131,5 +131,5 @@ public class RegionManager {
             return "wilderness";
         }
     }
-                }
+                                      }
                 
