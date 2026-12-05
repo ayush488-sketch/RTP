@@ -47,6 +47,14 @@ public class RtpManager {
         cooldowns.clear();
     }
 
+    public void onPlayerQuit(UUID uuid) {
+        if (uuid == null) return;
+        BukkitTask task = activeCountdowns.remove(uuid);
+        if (task != null) {
+            task.cancel();
+        }
+    }
+
     public void openRtpGui(Player player) {
         if (player == null || !player.isOnline()) return;
 
@@ -166,13 +174,14 @@ public class RtpManager {
     }
 
     private void clearBlindnessSafe(Player player) {
-        if (player != null && player.isOnline()) {
-            Bukkit.getScheduler().runTask(plugin, () -> {
-                if (player.isOnline()) {
-                    player.removePotionEffect(PotionEffectType.BLINDNESS);
-                }
-            });
-        }
+        if (player == null) return;
+        UUID uuid = player.getUniqueId();
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            Player online = Bukkit.getPlayer(uuid);
+            if (online != null && online.isOnline()) {
+                online.removePotionEffect(PotionEffectType.BLINDNESS);
+            }
+        });
     }
 
     private void findSafeAndTeleport(Player player, World world, boolean isNether, int attempt) {
@@ -205,7 +214,10 @@ public class RtpManager {
             }
 
             Bukkit.getScheduler().runTask(plugin, () -> {
-                if (!player.isOnline()) return;
+                if (!player.isOnline()) {
+                    clearBlindnessSafe(player);
+                    return;
+                }
 
                 Location safeLoc = findSafeYInChunk(chunk, world, rx, rz, isNether);
                 if (safeLoc != null
@@ -250,8 +262,10 @@ public class RtpManager {
             }
         }
         double angle = rng.nextDouble(0.0D, Math.PI * 2.0D);
-        double radius = rng.nextDouble(minDist, maxDist + 1);
-        return new int[]{(int) Math.round(Math.cos(angle) * radius), (int) Math.round(Math.sin(angle) * radius)};
+        double radius = rng.nextDouble(minDist, maxDist);
+        int x = (int) Math.floor(Math.cos(angle) * radius);
+        int z = (int) Math.floor(Math.sin(angle) * radius);
+        return new int[]{x, z};
     }
 
     private Location findSafeYInChunk(Chunk chunk, World world, int x, int z, boolean isNether) {
@@ -303,5 +317,5 @@ public class RtpManager {
                 || mat == Material.SNOW
                 || mat == Material.FERN;
     }
-    }
-                                                
+                    }
+                        
