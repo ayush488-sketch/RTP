@@ -85,6 +85,8 @@ public class TpaManager {
         incomingByTarget.clear();
         activeTpaHereTasks.clear();
         tpaHereStartLoc.clear();
+        playerModes.clear();
+        showRequests.clear();
     }
 
     public void onPlayerQuit(UUID uuid) {
@@ -94,6 +96,9 @@ public class TpaManager {
         if (task != null) {
             task.cancel();
         }
+
+        playerModes.remove(uuid);
+        showRequests.remove(uuid);
 
         TpaRequest sent = outgoingBySender.remove(uuid);
         if (sent != null) {
@@ -262,6 +267,10 @@ public class TpaManager {
         }
 
         if (tpaHere && targetMode == RequestMode.TPAUTO) {
+            if (activeTpaHereTasks.containsKey(target.getUniqueId())) {
+                sender.sendMessage(plugin.color("&c&l" + target.getName() + " already has an active teleport countdown!"));
+                return;
+            }
             sender.sendMessage(plugin.msg("tpa.sent-tpahere").replace("%player%", target.getName()));
             target.sendMessage(plugin.msg("tpa.accepted-tpa").replace("%player%", sender.getName()));
             startTpaHereTeleport(target, sender);
@@ -373,13 +382,18 @@ public class TpaManager {
         if (req.tpaHere) {
             startTpaHereTeleport(target, sender);
         } else {
-            sender.teleportAsync(target.getLocation()).whenComplete((ok, err) -> {
-                if (err != null || !Boolean.TRUE.equals(ok)) {
-                    Bukkit.getScheduler().runTask(plugin, () -> {
-                        if (sender.isOnline()) sender.sendMessage(plugin.color("&c&lTeleport failed!"));
-                    });
-                }
-            });
+            try {
+                sender.teleportAsync(target.getLocation()).whenComplete((ok, err) -> {
+                    if (err != null || !Boolean.TRUE.equals(ok)) {
+                        Bukkit.getScheduler().runTask(plugin, () -> {
+                            if (sender.isOnline()) sender.sendMessage(plugin.color("&c&lTeleport failed!"));
+                        });
+                    }
+                });
+            } catch (Exception ex) {
+                plugin.getLogger().warning("Sync error on TPA teleportAsync: " + ex.getMessage());
+                if (sender.isOnline()) sender.sendMessage(plugin.color("&c&lTeleport failed!"));
+            }
         }
     }
 
@@ -425,8 +439,9 @@ public class TpaManager {
         if (mover == null || destinationPlayer == null) return;
         UUID moverId = mover.getUniqueId();
 
-        BukkitTask prev = activeTpaHereTasks.remove(moverId);
-        if (prev != null) prev.cancel();
+        if (activeTpaHereTasks.containsKey(moverId)) {
+            return;
+        }
         tpaHereStartLoc.put(moverId, mover.getLocation().clone());
 
         int start = Math.max(1, plugin.getConfig().getInt("tpa.tpahere-countdown-seconds", 5));
@@ -450,17 +465,22 @@ public class TpaManager {
                     activeTpaHereTasks.remove(moverId);
                     tpaHereStartLoc.remove(moverId);
                     cancel();
-                    mover.teleportAsync(destinationPlayer.getLocation()).whenComplete((ok, err) -> {
-                        Bukkit.getScheduler().runTask(plugin, () -> {
-                            if (!mover.isOnline()) return;
-                            if (err != null || !Boolean.TRUE.equals(ok)) {
-                                mover.sendMessage(plugin.color("&c&lTeleport failed!"));
-                                return;
-                            }
-                            String done = plugin.msg("tpa.tpahere-teleported-actionbar");
-                            mover.spigot().sendMessage(ChatMessageType.ACTION_BAR, new TextComponent(done));
+                    try {
+                        mover.teleportAsync(destinationPlayer.getLocation()).whenComplete((ok, err) -> {
+                            Bukkit.getScheduler().runTask(plugin, () -> {
+                                if (!mover.isOnline()) return;
+                                if (err != null || !Boolean.TRUE.equals(ok)) {
+                                    mover.sendMessage(plugin.color("&c&lTeleport failed!"));
+                                    return;
+                                }
+                                String done = plugin.msg("tpa.tpahere-teleported-actionbar");
+                                mover.spigot().sendMessage(ChatMessageType.ACTION_BAR, new TextComponent(done));
+                            });
                         });
-                    });
+                    } catch (Exception ex) {
+                        plugin.getLogger().warning("Sync error on TPAHERE teleportAsync: " + ex.getMessage());
+                        if (mover.isOnline()) mover.sendMessage(plugin.color("&c&lTeleport failed!"));
+                    }
                 }
             }
         }.runTaskTimer(plugin, 0L, 20L);
@@ -468,4 +488,4 @@ public class TpaManager {
         activeTpaHereTasks.put(moverId, task);
     }
     }
-                
+            
