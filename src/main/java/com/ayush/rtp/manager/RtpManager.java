@@ -9,6 +9,7 @@ import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.potion.PotionEffect;
@@ -22,6 +23,13 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 
 public class RtpManager {
+
+    public static class RtpGuiHolder implements InventoryHolder {
+        @Override
+        public Inventory getInventory() {
+            return null;
+        }
+    }
 
     private final RtpPlugin plugin;
     private final Map<UUID, BukkitTask> activeCountdowns = new ConcurrentHashMap<>();
@@ -43,7 +51,7 @@ public class RtpManager {
         if (player == null || !player.isOnline()) return;
 
         String title = plugin.color(plugin.getConfig().getString("gui.rtp-title", "&8&lRandom Teleport"));
-        Inventory inv = Bukkit.createInventory(null, 27, title);
+        Inventory inv = Bukkit.createInventory(new RtpGuiHolder(), 27, title);
 
         Material fillerMat = Material.matchMaterial(plugin.getConfig().getString("gui.filler-material", "GRAY_STAINED_GLASS_PANE"));
         if (fillerMat == null) fillerMat = Material.GRAY_STAINED_GLASS_PANE;
@@ -58,7 +66,6 @@ public class RtpManager {
             inv.setItem(i, filler);
         }
 
-        // Overworld Grass Block
         ItemStack overworldItem = new ItemStack(Material.GRASS_BLOCK);
         ItemMeta owMeta = overworldItem.getItemMeta();
         if (owMeta != null) {
@@ -69,7 +76,6 @@ public class RtpManager {
         int owSlot = Math.max(0, Math.min(26, plugin.getConfig().getInt("gui.overworld-slot", 11)));
         inv.setItem(owSlot, overworldItem);
 
-        // Nether Netherrack
         ItemStack netherItem = new ItemStack(Material.NETHERRACK);
         ItemMeta neMeta = netherItem.getItemMeta();
         if (neMeta != null) {
@@ -159,12 +165,25 @@ public class RtpManager {
         activeCountdowns.put(uuid, task);
     }
 
+    private void clearBlindnessSafe(Player player) {
+        if (player != null && player.isOnline()) {
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                if (player.isOnline()) {
+                    player.removePotionEffect(PotionEffectType.BLINDNESS);
+                }
+            });
+        }
+    }
+
     private void findSafeAndTeleport(Player player, World world, boolean isNether, int attempt) {
-        if (player == null || !player.isOnline() || world == null) return;
+        if (player == null || !player.isOnline() || world == null) {
+            clearBlindnessSafe(player);
+            return;
+        }
 
         int maxAttempts = Math.max(5, plugin.getConfig().getInt("rtp.max-safe-attempts", 15));
         if (attempt > maxAttempts) {
-            player.removePotionEffect(PotionEffectType.BLINDNESS);
+            clearBlindnessSafe(player);
             player.sendMessage(plugin.msg("rtp.failed-safe"));
             return;
         }
@@ -172,29 +191,46 @@ public class RtpManager {
         int minDist = Math.max(50, plugin.getConfig().getInt("rtp.min-distance", 500));
         int maxDist = Math.max(minDist + 100, plugin.getConfig().getInt("rtp.max-distance", 2000));
 
-        int rx = randomOffset(minDist, maxDist);
-        int rz = randomOffset(minDist, maxDist);
+        int[] coords = randomCircularCoords(minDist, maxDist);
+        int rx = coords[0];
+        int rz = coords[1];
 
         int chunkX = rx >> 4;
         int chunkZ = rz >> 4;
 
-        // Async chunk load so server TPS never freezes
-        world.getChunkAtAsync(chunkX, chunkZ, true).thenAccept(chunk -> {
+        world.getChunkAtAsync(chunkX, chunkZ, true).whenComplete((chunk, throwable) -> {
+            if (throwable != null || chunk == null) {
+                Bukkit.getScheduler().runTask(plugin, () -> findSafeAndTeleport(player, world, isNether, attempt + 1));
+                return;
+            }
+
             Bukkit.getScheduler().runTask(plugin, () -> {
                 if (!player.isOnline()) return;
 
                 Location safeLoc = findSafeYInChunk(chunk, world, rx, rz, isNether);
-                if (safeLoc != null) {
-                    player.teleportAsync(safeLoc).thenAccept(success -> {
-                        if (success && player.isOnline()) {
-                            cooldowns.put(player.getUniqueId(), System.currentTimeMillis());
-                            player.removePotionEffect(PotionEffectType.BLINDNESS);
-                            String msg = plugin.msg("rtp.teleported")
-                                    .replace("%x%", String.valueOf(safeLoc.getBlockX()))
-                                    .replace("%y%", String.valueOf(safeLoc.getBlockY()))
-                                    .replace("%z%", String.valueOf(safeLoc.getBlockZ()));
-                            player.sendMessage(msg);
+                if (safeLoc != null
+                        && world.getWorldBorder().isInside(safeLoc)
+                        && !plugin.getRegionManager().isInsideAnyRegion(safeLoc)) {
+                    player.teleportAsync(safeLoc).whenComplete((success, tpErr) -> {
+                        clearBlindnessSafe(player);
+                        if (tpErr != null || !Boolean.TRUE.equals(success)) {
+                            Bukkit.getScheduler().runTask(plugin, () -> {
+                                if (player.isOnline()) {
+                                    player.sendMessage(plugin.msg("rtp.failed-safe"));
+                                }
+                            });
+                            return;
                         }
+                        Bukkit.getScheduler().runTask(plugin, () -> {
+                            if (player.isOnline()) {
+                                cooldowns.put(player.getUniqueId(), System.currentTimeMillis());
+                                String msg = plugin.msg("rtp.teleported")
+                                        .replace("%x%", String.valueOf(safeLoc.getBlockX()))
+                                        .replace("%y%", String.valueOf(safeLoc.getBlockY()))
+                                        .replace("%z%", String.valueOf(safeLoc.getBlockZ()));
+                                player.sendMessage(msg);
+                            }
+                        });
                     });
                 } else {
                     findSafeAndTeleport(player, world, isNether, attempt + 1);
@@ -203,16 +239,25 @@ public class RtpManager {
         });
     }
 
-    private int randomOffset(int min, int max) {
-        int val = ThreadLocalRandom.current().nextInt(min, max + 1);
-        return ThreadLocalRandom.current().nextBoolean() ? val : -val;
+    private int[] randomCircularCoords(int minDist, int maxDist) {
+        ThreadLocalRandom rng = ThreadLocalRandom.current();
+        for (int i = 0; i < 8; i++) {
+            int x = rng.nextInt(-maxDist, maxDist + 1);
+            int z = rng.nextInt(-maxDist, maxDist + 1);
+            double dist = Math.hypot(x, z);
+            if (dist >= minDist && dist <= maxDist) {
+                return new int[]{x, z};
+            }
+        }
+        double angle = rng.nextDouble(0.0D, Math.PI * 2.0D);
+        double radius = rng.nextDouble(minDist, maxDist + 1);
+        return new int[]{(int) Math.round(Math.cos(angle) * radius), (int) Math.round(Math.sin(angle) * radius)};
     }
 
     private Location findSafeYInChunk(Chunk chunk, World world, int x, int z, boolean isNether) {
         if (chunk == null || world == null) return null;
 
         if (isNether) {
-            // Search below Nether bedrock roof (Y: 32 to 118)
             for (int y = 115; y >= 32; y--) {
                 Block ground = world.getBlockAt(x, y, z);
                 Block feet = world.getBlockAt(x, y + 1, z);
@@ -258,5 +303,5 @@ public class RtpManager {
                 || mat == Material.SNOW
                 || mat == Material.FERN;
     }
-             }
-          
+    }
+                                                
