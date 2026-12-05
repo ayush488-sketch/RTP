@@ -40,6 +40,27 @@ public class RegionManager {
         }
     }
 
+    public boolean isInsideAnyRegion(Location loc) {
+        if (!worldGuardAvailable || loc == null || loc.getWorld() == null) {
+            return false;
+        }
+        try {
+            RegionContainer container = WorldGuard.getInstance().getPlatform().getRegionContainer();
+            if (container == null) return false;
+            RegionQuery query = container.createQuery();
+            ApplicableRegionSet set = query.getApplicableRegions(BukkitAdapter.adapt(loc));
+            for (ProtectedRegion region : set) {
+                if (!"__global__".equalsIgnoreCase(region.getId())) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (Exception ex) {
+            plugin.getLogger().warning("WorldGuard region check error: " + ex.getMessage());
+            return false;
+        }
+    }
+
     public void checkPlayerRegion(Player player, Location to) {
         if (player == null || to == null || !player.isOnline()) return;
 
@@ -97,13 +118,18 @@ public class RegionManager {
             ProtectedRegion highest = null;
             for (ProtectedRegion region : set) {
                 if ("__global__".equalsIgnoreCase(region.getId())) continue;
-                if (highest == null || region.getPriority() > highest.getPriority()) {
+                if (highest == null
+                        || region.getPriority() > highest.getPriority()
+                        || (region.getPriority() == highest.getPriority()
+                        && region.getId().compareToIgnoreCase(highest.getId()) < 0)) {
                     highest = region;
                 }
             }
             return highest != null ? highest.getId() : "wilderness";
-        } catch (Throwable ignored) {
+        } catch (Exception ex) {
+            plugin.getLogger().warning("WorldGuard region lookup failed: " + ex.getMessage());
             return "wilderness";
         }
     }
-}
+                }
+                
