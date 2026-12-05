@@ -3,7 +3,8 @@ version: 1.0.0
 main: com.ayush.rtp.RtpPlugin
 api-version: '1.21'
 author: Ayush
-softdepend: [WorldGuard, WorldEdit, LuckPerms]
+depend: [WorldGuard, WorldEdit]
+softdepend: [LuckPerms]
 description: Zero-lag Async RTP, Interactive TPA, Region Titles, and Fast Async Chunk Pre-Generator.
 
 commands:
