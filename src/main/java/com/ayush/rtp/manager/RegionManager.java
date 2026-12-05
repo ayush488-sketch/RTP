@@ -14,15 +14,17 @@ import org.bukkit.Location;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.entity.Player;
 
+import java.util.Comparator;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class RegionManager {
 
     private final RtpPlugin plugin;
-    private boolean worldGuardAvailable = false;
-    private final Map<UUID, String> lastRegionKey = new ConcurrentHashMap<>();
+    private final Map<UUID, String> currentRegionState = new ConcurrentHashMap<>();
+    private volatile boolean worldGuardReady = false;
 
     public RegionManager(RtpPlugin plugin) {
         this.plugin = plugin;
@@ -30,106 +32,116 @@ public class RegionManager {
     }
 
     public void reloadHook() {
-        this.worldGuardAvailable = Bukkit.getPluginManager().isPluginEnabled("WorldGuard");
-        lastRegionKey.clear();
+        try {
+            worldGuardReady = Bukkit.getPluginManager().isPluginEnabled("WorldGuard")
+                    && WorldGuard.getInstance() != null
+                    && WorldGuard.getInstance().getPlatform() != null
+                    && WorldGuard.getInstance().getPlatform().getRegionContainer() != null;
+        } catch (Throwable t) {
+            worldGuardReady = false;
+            plugin.getLogger().warning("WorldGuard hook unavailable: " + t.getMessage());
+        }
     }
 
     public void removePlayer(UUID uuid) {
         if (uuid != null) {
-            lastRegionKey.remove(uuid);
+            currentRegionState.remove(uuid);
         }
     }
 
     public boolean isInsideAnyRegion(Location loc) {
-        if (!worldGuardAvailable || loc == null || loc.getWorld() == null) {
-            return false;
-        }
+        if (loc == null || loc.getWorld() == null) return false;
+        if (!worldGuardReady) return false;
+
         try {
             RegionContainer container = WorldGuard.getInstance().getPlatform().getRegionContainer();
-            if (container == null) return true;
             RegionQuery query = container.createQuery();
             ApplicableRegionSet set = query.getApplicableRegions(BukkitAdapter.adapt(loc));
-            for (ProtectedRegion region : set) {
-                if (!"__global__".equalsIgnoreCase(region.getId())) {
-                    return true;
-                }
-            }
+            return set != null && set.size() > 0;
+        } catch (Throwable t) {
+            plugin.getLogger().warning("Failed WorldGuard region query at location: " + t.getMessage());
             return false;
-        } catch (Exception ex) {
-            plugin.getLogger().warning("WorldGuard region check error (failing safe): " + ex.getMessage());
-            return true;
         }
     }
 
-    public void checkPlayerRegion(Player player, Location to) {
-        if (player == null || to == null || !player.isOnline()) return;
+    public void checkPlayerRegion(Player player, Location loc) {
+        if (player == null || !player.isOnline() || loc == null || loc.getWorld() == null) return;
 
-        String currentId = resolveRegionId(to);
+        String resolvedId = resolveRegionId(loc);
         UUID uuid = player.getUniqueId();
-        String previousId = lastRegionKey.get(uuid);
+        String previousId = currentRegionState.get(uuid);
 
-        if (currentId.equalsIgnoreCase(previousId)) {
+        if (resolvedId.equals(previousId)) {
             return;
         }
-        lastRegionKey.put(uuid, currentId);
-
-        if ("wilderness".equalsIgnoreCase(currentId)) {
-            String title = plugin.color(plugin.getRegionsConfig().getString("wilderness.title", "&a&lWILDERNESS"));
-            String sub = plugin.color(plugin.getRegionsConfig().getString("wilderness.subtitle", "&2&lFeel the wild"));
-            String actionBar = plugin.color(plugin.getRegionsConfig().getString("wilderness.actionbar", "&cYou're in danger zone!"));
-            int fi = plugin.getRegionsConfig().getInt("wilderness.fade-in", 10);
-            int st = plugin.getRegionsConfig().getInt("wilderness.stay", 45);
-            int fo = plugin.getRegionsConfig().getInt("wilderness.fade-out", 10);
-
-            player.sendTitle(title, sub, fi, st, fo);
-            if (!actionBar.isEmpty()) {
-                player.spigot().sendMessage(ChatMessageType.ACTION_BAR, new TextComponent(actionBar));
-            }
-        } else {
-            ConfigurationSection sec = plugin.getRegionsConfig().getConfigurationSection("regions." + currentId.toLowerCase());
-            if (sec != null) {
-                String title = plugin.color(sec.getString("title", "&6&l" + currentId.toUpperCase()));
-                String sub = plugin.color(sec.getString("subtitle", ""));
-                String actionBar = plugin.color(sec.getString("actionbar", ""));
-                int fi = sec.getInt("fade-in", 10);
-                int st = sec.getInt("stay", 45);
-                int fo = sec.getInt("fade-out", 10);
-
-                player.sendTitle(title, sub, fi, st, fo);
-                if (!actionBar.isEmpty()) {
-                    player.spigot().sendMessage(ChatMessageType.ACTION_BAR, new TextComponent(actionBar));
-                }
-            } else {
-                player.sendTitle(plugin.color("&e&l" + currentId.toUpperCase()), "", 10, 40, 10);
-            }
-        }
+        currentRegionState.put(uuid, resolvedId);
+        sendRegionDisplay(player, resolvedId);
     }
 
     private String resolveRegionId(Location loc) {
-        if (!worldGuardAvailable || loc == null || loc.getWorld() == null) {
-            return "wilderness";
-        }
+        if (!worldGuardReady) return "wilderness";
+
         try {
             RegionContainer container = WorldGuard.getInstance().getPlatform().getRegionContainer();
-            if (container == null) return "wilderness";
             RegionQuery query = container.createQuery();
             ApplicableRegionSet set = query.getApplicableRegions(BukkitAdapter.adapt(loc));
-
-            ProtectedRegion highest = null;
-            for (ProtectedRegion region : set) {
-                if ("__global__".equalsIgnoreCase(region.getId())) continue;
-                if (highest == null
-                        || region.getPriority() > highest.getPriority()
-                        || (region.getPriority() == highest.getPriority()
-                        && region.getId().compareToIgnoreCase(highest.getId()) < 0)) {
-                    highest = region;
-                }
+            if (set == null || set.size() == 0) {
+                return "wilderness";
             }
-            return highest != null ? highest.getId() : "wilderness";
-        } catch (Exception ex) {
-            plugin.getLogger().warning("WorldGuard region lookup failed: " + ex.getMessage());
+
+            Optional<ProtectedRegion> topRegion = set.getRegions().stream()
+                    .filter(r -> r != null && r.getId() != null)
+                    .max(Comparator.comparingInt(ProtectedRegion::getPriority)
+                            .thenComparing(ProtectedRegion::getId));
+
+            if (topRegion.isEmpty()) {
+                return "wilderness";
+            }
+
+            String id = topRegion.get().getId().toLowerCase();
+            ConfigurationSection regionsSec = plugin.getRegionsConfig().getConfigurationSection("regions");
+            if (regionsSec != null && regionsSec.contains(id)) {
+                return id;
+            }
+            return "wilderness";
+        } catch (Throwable t) {
             return "wilderness";
         }
     }
-                                      }
-                
+
+    private void sendRegionDisplay(Player player, String regionId) {
+        ConfigurationSection section;
+        if ("wilderness".equalsIgnoreCase(regionId)) {
+            section = plugin.getRegionsConfig().getConfigurationSection("wilderness");
+        } else {
+            section = plugin.getRegionsConfig().getConfigurationSection("regions." + regionId);
+            if (section == null) {
+                section = plugin.getRegionsConfig().getConfigurationSection("wilderness");
+            }
+        }
+
+        String title = "";
+        String subtitle = "";
+        String actionbar = "";
+        int fadeIn = 10;
+        int stay = 45;
+        int fadeOut = 10;
+
+        if (section != null) {
+            title = plugin.color(section.getString("title", ""));
+            subtitle = plugin.color(section.getString("subtitle", ""));
+            actionbar = plugin.color(section.getString("actionbar", ""));
+            fadeIn = Math.max(0, section.getInt("fade-in", 10));
+            stay = Math.max(1, section.getInt("stay", 45));
+            fadeOut = Math.max(0, section.getInt("fade-out", 10));
+        }
+
+        if (!title.isEmpty() || !subtitle.isEmpty()) {
+            player.sendTitle(title, subtitle, fadeIn, stay, fadeOut);
+        }
+        if (!actionbar.isEmpty()) {
+            player.spigot().sendMessage(ChatMessageType.ACTION_BAR, new TextComponent(actionbar));
+        }
+    }
+                }
+        
