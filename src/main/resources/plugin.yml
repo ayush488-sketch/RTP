@@ -1,0 +1,74 @@
+name: RTP
+version: 1.0.0
+main: com.ayush.rtp.RtpPlugin
+api-version: '1.21'
+author: Ayush
+softdepend: [WorldGuard, WorldEdit, LuckPerms]
+description: Zero-lag Async RTP, Interactive TPA, Region Titles, and Fast Async Chunk Pre-Generator.
+
+commands:
+  rtp:
+    description: Random Teleport GUI and commands
+    usage: /rtp [overworld|nether|help|reload]
+    permission: rtp.use
+  tpa:
+    description: Send a teleport request or open TPA settings
+    usage: /tpa [player|help|reload]
+    permission: rtp.tpa
+  tpahere:
+    description: Request a player to teleport to you
+    usage: /tpahere <player>
+    permission: rtp.tpahere
+  tpaccept:
+    description: Accept a pending teleport request
+    usage: /tpaccept
+    permission: rtp.tpaccept
+  tpadeny:
+    description: Deny a pending teleport request
+    usage: /tpadeny
+    permission: rtp.tpadeny
+  tpaignore:
+    description: Ignore a pending teleport request
+    usage: /tpaignore
+    permission: rtp.tpaignore
+  tpauto:
+    description: Toggle auto-accept for /tpahere requests
+    usage: /tpauto
+    permission: rtp.tpauto
+  chunk:
+    description: Fast async chunk loader and pre-generator
+    usage: /chunk <start|stop|reload|help>
+    permission: rtp.chunk.admin
+
+permissions:
+  rtp.use:
+    default: true
+  rtp.overworld:
+    default: true
+  rtp.nether:
+    default: true
+  rtp.help:
+    default: true
+  rtp.reload:
+    default: op
+  rtp.bypass.cooldown:
+    default: op
+  rtp.tpa:
+    default: true
+  rtp.tpahere:
+    default: true
+  rtp.tpaccept:
+    default: true
+  rtp.tpadeny:
+    default: true
+  rtp.tpaignore:
+    default: true
+  rtp.tpauto:
+    default: true
+  rtp.tpa.help:
+    default: true
+  rtp.tpa.reload:
+    default: op
+  rtp.chunk.admin:
+    default: op
+    
