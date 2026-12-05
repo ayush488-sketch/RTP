@@ -81,12 +81,25 @@ public class TpaManager {
         tpaHereStartLoc.clear();
     }
 
+    public void onPlayerQuit(UUID uuid) {
+        if (uuid == null) return;
+        BukkitTask task = activeTpaHereTasks.remove(uuid);
+        tpaHereStartLoc.remove(uuid);
+        if (task != null) {
+            task.cancel();
+        }
+    }
+
     public void onPlayerMoveOrDamage(Player player) {
         if (player == null) return;
         UUID uuid = player.getUniqueId();
         BukkitTask task = activeTpaHereTasks.get(uuid);
         Location start = tpaHereStartLoc.get(uuid);
-        if (task != null && start != null && player.getWorld().equals(start.getWorld())) {
+        if (task != null && start != null) {
+            if (start.getWorld() == null || player.getWorld() == null || !player.getWorld().equals(start.getWorld())) {
+                cancelTpaHereTask(uuid, player, "&c&lTeleport cancelled because you changed worlds!");
+                return;
+            }
             if (player.getLocation().distanceSquared(start) > 0.25D) {
                 cancelTpaHereTask(uuid, player, "&c&lTeleport cancelled because you moved!");
             }
@@ -331,7 +344,7 @@ public class TpaManager {
             sender.teleportAsync(target.getLocation()).whenComplete((ok, err) -> {
                 if (err != null || !Boolean.TRUE.equals(ok)) {
                     Bukkit.getScheduler().runTask(plugin, () -> {
-                        if (sender.isOnline()) sender.sendMessage(plugin.msg("rtp.failed-safe"));
+                        if (sender.isOnline()) sender.sendMessage(plugin.color("&c&lTeleport failed!"));
                     });
                 }
             });
@@ -401,7 +414,7 @@ public class TpaManager {
                         Bukkit.getScheduler().runTask(plugin, () -> {
                             if (!mover.isOnline()) return;
                             if (err != null || !Boolean.TRUE.equals(ok)) {
-                                mover.sendMessage(plugin.msg("rtp.failed-safe"));
+                                mover.sendMessage(plugin.color("&c&lTeleport failed!"));
                                 return;
                             }
                             String done = plugin.msg("tpa.tpahere-teleported-actionbar");
@@ -414,4 +427,5 @@ public class TpaManager {
 
         activeTpaHereTasks.put(moverId, task);
     }
-}
+    }
+    
