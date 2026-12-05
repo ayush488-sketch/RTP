@@ -10,6 +10,7 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
@@ -29,24 +30,34 @@ public class PluginListener implements Listener {
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onInventoryClick(InventoryClickEvent event) {
         if (!(event.getWhoClicked() instanceof Player player)) return;
-        InventoryHolder holder = event.getInventory().getHolder();
+        InventoryHolder topHolder = event.getView().getTopInventory().getHolder();
 
-        if (holder instanceof RtpGuiHolder) {
+        if (topHolder instanceof RtpGuiHolder) {
             event.setCancelled(true);
+            if (event.getClickedInventory() == null || !event.getClickedInventory().equals(event.getView().getTopInventory())) {
+                return;
+            }
+            int topSize = event.getView().getTopInventory().getSize();
+            int rawSlot = event.getRawSlot();
+            if (rawSlot < 0 || rawSlot >= topSize) return;
+
             ItemStack clicked = event.getCurrentItem();
             if (clicked == null || clicked.getType().isAir()) return;
 
-            int owSlot = plugin.getConfig().getInt("gui.overworld-slot", 11);
-            int neSlot = plugin.getConfig().getInt("gui.nether-slot", 15);
+            int owSlot = Math.max(0, Math.min(topSize - 1, plugin.getConfig().getInt("gui.overworld-slot", 11)));
+            int neSlot = Math.max(0, Math.min(topSize - 1, plugin.getConfig().getInt("gui.nether-slot", 15)));
+            if (owSlot == neSlot) {
+                neSlot = (owSlot + 4) % topSize;
+            }
 
-            if (event.getRawSlot() == owSlot && clicked.getType() == Material.GRASS_BLOCK) {
+            if (rawSlot == owSlot && clicked.getType() == Material.GRASS_BLOCK) {
                 player.closeInventory();
                 if (!player.hasPermission("rtp.overworld")) {
                     player.sendMessage(plugin.msg("no-permission"));
                     return;
                 }
                 plugin.getRtpManager().startRtp(player, false);
-            } else if (event.getRawSlot() == neSlot && clicked.getType() == Material.NETHERRACK) {
+            } else if (rawSlot == neSlot && clicked.getType() == Material.NETHERRACK) {
                 player.closeInventory();
                 if (!player.hasPermission("rtp.nether")) {
                     player.sendMessage(plugin.msg("no-permission"));
@@ -57,22 +68,38 @@ public class PluginListener implements Listener {
             return;
         }
 
-        if (holder instanceof TpaSettingsHolder) {
+        if (topHolder instanceof TpaSettingsHolder) {
             event.setCancelled(true);
+            if (event.getClickedInventory() == null || !event.getClickedInventory().equals(event.getView().getTopInventory())) {
+                return;
+            }
+            int topSize = event.getView().getTopInventory().getSize();
+            int rawSlot = event.getRawSlot();
+            if (rawSlot < 0 || rawSlot >= topSize) return;
+
             ItemStack clicked = event.getCurrentItem();
             if (clicked == null || clicked.getType().isAir()) return;
 
-            if (event.getRawSlot() == 11) {
+            if (rawSlot == 11) {
                 plugin.getTpaManager().cycleMode(player);
-            } else if (event.getRawSlot() == 15) {
+            } else if (rawSlot == 15) {
                 plugin.getTpaManager().toggleShow(player);
             }
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onInventoryDrag(InventoryDragEvent event) {
+        InventoryHolder topHolder = event.getView().getTopInventory().getHolder();
+        if (topHolder instanceof RtpGuiHolder || topHolder instanceof TpaSettingsHolder) {
+            event.setCancelled(true);
         }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onPlayerMove(PlayerMoveEvent event) {
         if (event.getTo() == null) return;
+        plugin.getRtpManager().onPlayerMove(event.getPlayer());
         plugin.getTpaManager().onPlayerMoveOrDamage(event.getPlayer());
 
         if (event.getFrom().getBlockX() == event.getTo().getBlockX()
@@ -86,6 +113,7 @@ public class PluginListener implements Listener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onPlayerDamage(EntityDamageEvent event) {
         if (event.getEntity() instanceof Player player) {
+            plugin.getRtpManager().onPlayerDamaged(player);
             plugin.getTpaManager().onPlayerDamaged(player);
         }
     }
@@ -102,5 +130,5 @@ public class PluginListener implements Listener {
         plugin.getRtpManager().onPlayerQuit(uuid);
         plugin.getTpaManager().onPlayerQuit(uuid);
     }
-                }
-                                          
+            }
+                
