@@ -127,8 +127,8 @@ public class PluginListener implements Listener {
     public void onPlayerQuit(PlayerQuitEvent event) {
         UUID uuid = event.getPlayer().getUniqueId();
         plugin.getRegionManager().removePlayer(uuid);
-        plugin.getRtpManager().onPlayerQuit(uuid);
+        plugin.getRtpManager().onPlayerQuit(event.getPlayer());
         plugin.getTpaManager().onPlayerQuit(uuid);
     }
-            }
+                }
                 
