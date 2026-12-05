@@ -5,6 +5,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.Chunk;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.Tag;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
@@ -20,6 +21,7 @@ import org.bukkit.scheduler.BukkitTask;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -58,13 +60,16 @@ public class RtpManager {
         rtpBlindnessPlayers.clear();
     }
 
-    public void onPlayerQuit(UUID uuid) {
-        if (uuid == null) return;
+    public void onPlayerQuit(Player player) {
+        if (player == null) return;
+        UUID uuid = player.getUniqueId();
         BukkitTask task = activeCountdowns.remove(uuid);
         countdownStartLoc.remove(uuid);
-        rtpBlindnessPlayers.remove(uuid);
         if (task != null) {
             task.cancel();
+        }
+        if (rtpBlindnessPlayers.remove(uuid)) {
+            player.removePotionEffect(PotionEffectType.BLINDNESS);
         }
     }
 
@@ -270,7 +275,16 @@ public class RtpManager {
         int chunkX = rx >> 4;
         int chunkZ = rz >> 4;
 
-        world.getChunkAtAsync(chunkX, chunkZ, true).whenComplete((chunk, throwable) -> {
+        CompletableFuture<Chunk> chunkFuture;
+        try {
+            chunkFuture = world.getChunkAtAsync(chunkX, chunkZ, true);
+        } catch (Exception ex) {
+            plugin.getLogger().warning("Sync error on getChunkAtAsync: " + ex.getMessage());
+            Bukkit.getScheduler().runTask(plugin, () -> findSafeAndTeleport(player, world, isNether, attempt + 1));
+            return;
+        }
+
+        chunkFuture.whenComplete((chunk, throwable) -> {
             if (throwable != null || chunk == null) {
                 Bukkit.getScheduler().runTask(plugin, () -> findSafeAndTeleport(player, world, isNether, attempt + 1));
                 return;
@@ -286,7 +300,19 @@ public class RtpManager {
                 if (safeLoc != null
                         && world.getWorldBorder().isInside(safeLoc)
                         && !plugin.getRegionManager().isInsideAnyRegion(safeLoc)) {
-                    player.teleportAsync(safeLoc).whenComplete((success, tpErr) -> {
+                    CompletableFuture<Boolean> tpFuture;
+                    try {
+                        tpFuture = player.teleportAsync(safeLoc);
+                    } catch (Exception ex) {
+                        clearOwnedBlindness(uuid);
+                        plugin.getLogger().warning("Sync error on teleportAsync: " + ex.getMessage());
+                        if (player.isOnline()) {
+                            player.sendMessage(plugin.msg("rtp.failed-safe"));
+                        }
+                        return;
+                    }
+
+                    tpFuture.whenComplete((success, tpErr) -> {
                         clearOwnedBlindness(uuid);
                         if (tpErr != null || !Boolean.TRUE.equals(success)) {
                             Bukkit.getScheduler().runTask(plugin, () -> {
@@ -366,6 +392,7 @@ public class RtpManager {
 
     private boolean isSolidSafeGround(Material mat) {
         if (mat == null || !mat.isSolid()) return false;
+        if (Tag.LEAVES.isTagged(mat)) return false;
         return mat != Material.LAVA
                 && mat != Material.MAGMA_BLOCK
                 && mat != Material.CACTUS
@@ -375,6 +402,10 @@ public class RtpManager {
                 && mat != Material.SOUL_CAMPFIRE
                 && mat != Material.POWDER_SNOW
                 && mat != Material.SWEET_BERRY_BUSH
+                && mat != Material.POINTED_DRIPSTONE
+                && mat != Material.HONEY_BLOCK
+                && mat != Material.SLIME_BLOCK
+                && mat != Material.COBWEB
                 && mat != Material.BEDROCK;
     }
 
@@ -386,5 +417,5 @@ public class RtpManager {
                 || mat == Material.SNOW
                 || mat == Material.FERN;
     }
-    }
+                }
     
