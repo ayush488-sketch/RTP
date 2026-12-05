@@ -7,9 +7,11 @@ import net.md_5.bungee.api.chat.ComponentBuilder;
 import net.md_5.bungee.api.chat.HoverEvent;
 import net.md_5.bungee.api.chat.TextComponent;
 import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.scheduler.BukkitRunnable;
@@ -21,6 +23,13 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class TpaManager {
+
+    public static class TpaSettingsHolder implements InventoryHolder {
+        @Override
+        public Inventory getInventory() {
+            return null;
+        }
+    }
 
     public enum RequestMode {
         ENABLED,
@@ -45,10 +54,10 @@ public class TpaManager {
     }
 
     private final RtpPlugin plugin;
-    // Key = sender UUID (prevents sending another request until current expires or resolves)
     private final Map<UUID, TpaRequest> outgoingBySender = new ConcurrentHashMap<>();
-    // Key = target UUID (latest incoming request)
     private final Map<UUID, TpaRequest> incomingByTarget = new ConcurrentHashMap<>();
+    private final Map<UUID, BukkitTask> activeTpaHereTasks = new ConcurrentHashMap<>();
+    private final Map<UUID, Location> tpaHereStartLoc = new ConcurrentHashMap<>();
 
     private final Map<UUID, RequestMode> playerModes = new ConcurrentHashMap<>();
     private final Map<UUID, Boolean> showRequests = new ConcurrentHashMap<>();
@@ -63,8 +72,42 @@ public class TpaManager {
                 req.expiryTask.cancel();
             }
         }
+        for (BukkitTask t : activeTpaHereTasks.values()) {
+            if (t != null) t.cancel();
+        }
         outgoingBySender.clear();
         incomingByTarget.clear();
+        activeTpaHereTasks.clear();
+        tpaHereStartLoc.clear();
+    }
+
+    public void onPlayerMoveOrDamage(Player player) {
+        if (player == null) return;
+        UUID uuid = player.getUniqueId();
+        BukkitTask task = activeTpaHereTasks.get(uuid);
+        Location start = tpaHereStartLoc.get(uuid);
+        if (task != null && start != null && player.getWorld().equals(start.getWorld())) {
+            if (player.getLocation().distanceSquared(start) > 0.25D) {
+                cancelTpaHereTask(uuid, player, "&c&lTeleport cancelled because you moved!");
+            }
+        }
+    }
+
+    public void onPlayerDamaged(Player player) {
+        if (player == null) return;
+        UUID uuid = player.getUniqueId();
+        if (activeTpaHereTasks.containsKey(uuid)) {
+            cancelTpaHereTask(uuid, player, "&c&lTeleport cancelled because you took damage!");
+        }
+    }
+
+    private void cancelTpaHereTask(UUID uuid, Player player, String reason) {
+        BukkitTask t = activeTpaHereTasks.remove(uuid);
+        tpaHereStartLoc.remove(uuid);
+        if (t != null) t.cancel();
+        if (player != null && player.isOnline()) {
+            player.sendMessage(plugin.color(reason));
+        }
     }
 
     public RequestMode getMode(UUID uuid) {
@@ -111,7 +154,7 @@ public class TpaManager {
         if (player == null || !player.isOnline()) return;
 
         String title = plugin.color(plugin.getConfig().getString("gui.tpa-settings-title", "&8&lTPA Settings"));
-        Inventory inv = Bukkit.createInventory(null, 27, title);
+        Inventory inv = Bukkit.createInventory(new TpaSettingsHolder(), 27, title);
 
         ItemStack filler = new ItemStack(Material.GRAY_STAINED_GLASS_PANE);
         ItemMeta fMeta = filler.getItemMeta();
@@ -176,7 +219,6 @@ public class TpaManager {
             return;
         }
 
-        // Instant unlimited auto-accept ONLY when target has TPAUTO ON and sender uses /tpahere
         if (tpaHere && targetMode == RequestMode.TPAUTO) {
             sender.sendMessage(plugin.msg("tpa.sent-tpahere").replace("%player%", target.getName()));
             target.sendMessage(plugin.msg("tpa.accepted-tpa").replace("%player%", sender.getName()));
@@ -190,6 +232,12 @@ public class TpaManager {
             return;
         }
 
+        TpaRequest targetBusy = incomingByTarget.get(target.getUniqueId());
+        if (targetBusy != null && System.currentTimeMillis() < targetBusy.expiresAt) {
+            sender.sendMessage(plugin.color("&c&l" + target.getName() + " already has a pending request!"));
+            return;
+        }
+
         if (tpaHere) {
             sender.sendMessage(plugin.msg("tpa.sent-tpahere").replace("%player%", target.getName()));
         } else {
@@ -199,10 +247,12 @@ public class TpaManager {
         long expireSec = Math.max(10L, plugin.getConfig().getLong("tpa.expire-seconds", 120L));
         long expiresAt = System.currentTimeMillis() + (expireSec * 1000L);
 
+        final TpaRequest[] holder = new TpaRequest[1];
         BukkitTask expiryTask = Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            TpaRequest removed = outgoingBySender.remove(sender.getUniqueId());
-            if (removed != null) {
-                incomingByTarget.remove(target.getUniqueId(), removed);
+            TpaRequest req = holder[0];
+            if (req != null) {
+                outgoingBySender.remove(sender.getUniqueId(), req);
+                incomingByTarget.remove(target.getUniqueId(), req);
                 if (sender.isOnline()) {
                     sender.sendMessage(plugin.msg("tpa.expired").replace("%player%", target.getName()));
                 }
@@ -210,6 +260,7 @@ public class TpaManager {
         }, expireSec * 20L);
 
         TpaRequest request = new TpaRequest(sender.getUniqueId(), target.getUniqueId(), tpaHere, expiresAt, expiryTask);
+        holder[0] = request;
         outgoingBySender.put(sender.getUniqueId(), request);
         incomingByTarget.put(target.getUniqueId(), request);
 
@@ -263,7 +314,7 @@ public class TpaManager {
             target.sendMessage(plugin.msg("tpa.no-pending"));
             return;
         }
-        outgoingBySender.remove(req.senderId);
+        outgoingBySender.remove(req.senderId, req);
         if (req.expiryTask != null) req.expiryTask.cancel();
 
         Player sender = Bukkit.getPlayer(req.senderId);
@@ -275,11 +326,15 @@ public class TpaManager {
         target.sendMessage(plugin.msg("tpa.accepted-tpa").replace("%player%", sender.getName()));
 
         if (req.tpaHere) {
-            // Target teleports to sender with 5..4..3..2..1 action bar countdown
             startTpaHereTeleport(target, sender);
         } else {
-            // Normal /tpa: sender teleports to target
-            sender.teleportAsync(target.getLocation());
+            sender.teleportAsync(target.getLocation()).whenComplete((ok, err) -> {
+                if (err != null || !Boolean.TRUE.equals(ok)) {
+                    Bukkit.getScheduler().runTask(plugin, () -> {
+                        if (sender.isOnline()) sender.sendMessage(plugin.msg("rtp.failed-safe"));
+                    });
+                }
+            });
         }
     }
 
@@ -290,7 +345,7 @@ public class TpaManager {
             target.sendMessage(plugin.msg("tpa.no-pending"));
             return;
         }
-        outgoingBySender.remove(req.senderId);
+        outgoingBySender.remove(req.senderId, req);
         if (req.expiryTask != null) req.expiryTask.cancel();
 
         Player sender = Bukkit.getPlayer(req.senderId);
@@ -305,7 +360,7 @@ public class TpaManager {
             target.sendMessage(plugin.msg("tpa.no-pending"));
             return;
         }
-        outgoingBySender.remove(req.senderId);
+        outgoingBySender.remove(req.senderId, req);
         if (req.expiryTask != null) req.expiryTask.cancel();
 
         Player sender = Bukkit.getPlayer(req.senderId);
@@ -315,14 +370,22 @@ public class TpaManager {
 
     private void startTpaHereTeleport(Player mover, Player destinationPlayer) {
         if (mover == null || destinationPlayer == null) return;
+        UUID moverId = mover.getUniqueId();
+
+        BukkitTask prev = activeTpaHereTasks.remove(moverId);
+        if (prev != null) prev.cancel();
+        tpaHereStartLoc.put(moverId, mover.getLocation().clone());
+
         int start = Math.max(1, plugin.getConfig().getInt("tpa.tpahere-countdown-seconds", 5));
 
-        new BukkitRunnable() {
+        BukkitTask task = new BukkitRunnable() {
             int sec = start;
 
             @Override
             public void run() {
                 if (!mover.isOnline() || !destinationPlayer.isOnline()) {
+                    activeTpaHereTasks.remove(moverId);
+                    tpaHereStartLoc.remove(moverId);
                     cancel();
                     return;
                 }
@@ -331,15 +394,24 @@ public class TpaManager {
                     mover.spigot().sendMessage(ChatMessageType.ACTION_BAR, new TextComponent(bar));
                     sec--;
                 } else {
+                    activeTpaHereTasks.remove(moverId);
+                    tpaHereStartLoc.remove(moverId);
                     cancel();
-                    mover.teleportAsync(destinationPlayer.getLocation()).thenAccept(ok -> {
-                        if (ok && mover.isOnline()) {
+                    mover.teleportAsync(destinationPlayer.getLocation()).whenComplete((ok, err) -> {
+                        Bukkit.getScheduler().runTask(plugin, () -> {
+                            if (!mover.isOnline()) return;
+                            if (err != null || !Boolean.TRUE.equals(ok)) {
+                                mover.sendMessage(plugin.msg("rtp.failed-safe"));
+                                return;
+                            }
                             String done = plugin.msg("tpa.tpahere-teleported-actionbar");
                             mover.spigot().sendMessage(ChatMessageType.ACTION_BAR, new TextComponent(done));
-                        }
+                        });
                     });
                 }
             }
         }.runTaskTimer(plugin, 0L, 20L);
+
+        activeTpaHereTasks.put(moverId, task);
     }
-  }
+}
