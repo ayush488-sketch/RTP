@@ -11,9 +11,14 @@ import net.md_5.bungee.api.ChatMessageType;
 import net.md_5.bungee.api.chat.TextComponent;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
+import org.bukkit.World;
 import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.entity.Player;
+import org.bukkit.scheduler.BukkitTask;
 
+import java.io.File;
+import java.io.IOException;
 import java.util.Comparator;
 import java.util.Map;
 import java.util.Optional;
@@ -25,10 +30,27 @@ public class RegionManager {
     private final RtpPlugin plugin;
     private final Map<UUID, String> currentRegionState = new ConcurrentHashMap<>();
     private volatile boolean worldGuardReady = false;
+    private BukkitTask syncTask;
 
     public RegionManager(RtpPlugin plugin) {
         this.plugin = plugin;
         reloadHook();
+        startPeriodicSync();
+    }
+
+    private void startPeriodicSync() {
+        if (syncTask != null) {
+            syncTask.cancel();
+        }
+        syncTask = Bukkit.getScheduler().runTaskTimer(plugin, this::syncWorldGuardRegionsToConfig, 200L, 200L);
+    }
+
+    public void shutdown() {
+        if (syncTask != null) {
+            syncTask.cancel();
+            syncTask = null;
+        }
+        currentRegionState.clear();
     }
 
     public void reloadHook() {
@@ -37,9 +59,93 @@ public class RegionManager {
                     && WorldGuard.getInstance() != null
                     && WorldGuard.getInstance().getPlatform() != null
                     && WorldGuard.getInstance().getPlatform().getRegionContainer() != null;
+            if (worldGuardReady) {
+                syncWorldGuardRegionsToConfig();
+            }
         } catch (Throwable t) {
             worldGuardReady = false;
             plugin.getLogger().warning("WorldGuard hook unavailable: " + t.getMessage());
+        }
+    }
+
+    public void syncWorldGuardRegionsToConfig() {
+        if (!worldGuardReady) return;
+
+        try {
+            RegionContainer container = WorldGuard.getInstance().getPlatform().getRegionContainer();
+            FileConfiguration regConfig = plugin.getRegionsConfig();
+            ConfigurationSection regionsSec = regConfig.getConfigurationSection("regions");
+            if (regionsSec == null) {
+                regionsSec = regConfig.createSection("regions");
+            }
+
+            boolean changed = false;
+            for (World world : Bukkit.getWorlds()) {
+                com.sk89q.worldguard.protection.managers.RegionManager wgManager =
+                        container.get(BukkitAdapter.adapt(world));
+                if (wgManager == null) continue;
+
+                Map<String, ProtectedRegion> wgRegions = wgManager.getRegions();
+                if (wgRegions == null || wgRegions.isEmpty()) continue;
+
+                for (String rawId : wgRegions.keySet()) {
+                    if (rawId == null || rawId.isBlank() || "__global__".equalsIgnoreCase(rawId)) {
+                        continue;
+                    }
+                    String id = rawId.toLowerCase();
+                    if (!regionsSec.contains(id)) {
+                        ConfigurationSection entry = regionsSec.createSection(id);
+                        entry.set("title", "&e&l" + rawId.toUpperCase());
+                        entry.set("subtitle", "&7Region");
+                        entry.set("actionbar", "");
+                        entry.set("fade-in", 10);
+                        entry.set("stay", 45);
+                        entry.set("fade-out", 10);
+                        changed = true;
+                    }
+                }
+            }
+
+            if (changed) {
+                File outFile = new File(plugin.getDataFolder(), "regions.yml");
+                regConfig.save(outFile);
+                plugin.loadCustomFiles();
+            }
+        } catch (IOException ioEx) {
+            plugin.getLogger().warning("Failed saving regions.yml: " + ioEx.getMessage());
+        } catch (Throwable t) {
+            plugin.getLogger().warning("Failed syncing WorldGuard regions: " + t.getMessage());
+        }
+    }
+
+    private void ensureRegionConfigEntry(String rawId) {
+        if (!worldGuardReady || rawId == null || rawId.isBlank() || "__global__".equalsIgnoreCase(rawId)) {
+            return;
+        }
+        String id = rawId.toLowerCase();
+        try {
+            FileConfiguration regConfig = plugin.getRegionsConfig();
+            ConfigurationSection regionsSec = regConfig.getConfigurationSection("regions");
+            if (regionsSec == null) {
+                regionsSec = regConfig.createSection("regions");
+            }
+            if (!regionsSec.contains(id)) {
+                ConfigurationSection entry = regionsSec.createSection(id);
+                entry.set("title", "&e&l" + rawId.toUpperCase());
+                entry.set("subtitle", "&7Region");
+                entry.set("actionbar", "");
+                entry.set("fade-in", 10);
+                entry.set("stay", 45);
+                entry.set("fade-out", 10);
+
+                File outFile = new File(plugin.getDataFolder(), "regions.yml");
+                regConfig.save(outFile);
+                plugin.loadCustomFiles();
+            }
+        } catch (IOException ioEx) {
+            plugin.getLogger().warning("Failed saving regions.yml: " + ioEx.getMessage());
+        } catch (Throwable t) {
+            plugin.getLogger().warning("Failed creating region config entry: " + t.getMessage());
         }
     }
 
@@ -105,7 +211,10 @@ public class RegionManager {
                 return "wilderness";
             }
 
-            String id = topRegion.get().getId().toLowerCase();
+            String rawId = topRegion.get().getId();
+            ensureRegionConfigEntry(rawId);
+            String id = rawId.toLowerCase();
+
             ConfigurationSection regionsSec = plugin.getRegionsConfig().getConfigurationSection("regions");
             if (regionsSec != null && regionsSec.contains(id)) {
                 return id;
@@ -150,5 +259,5 @@ public class RegionManager {
             player.spigot().sendMessage(ChatMessageType.ACTION_BAR, new TextComponent(actionbar));
         }
     }
-    }
-            
+        }
+        
