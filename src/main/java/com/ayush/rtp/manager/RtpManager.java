@@ -18,6 +18,7 @@ import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.scheduler.BukkitTask;
 
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
@@ -25,15 +26,23 @@ import java.util.concurrent.ThreadLocalRandom;
 public class RtpManager {
 
     public static class RtpGuiHolder implements InventoryHolder {
+        private Inventory inventory;
+
+        public void setInventory(Inventory inventory) {
+            this.inventory = inventory;
+        }
+
         @Override
         public Inventory getInventory() {
-            return null;
+            return inventory;
         }
     }
 
     private final RtpPlugin plugin;
     private final Map<UUID, BukkitTask> activeCountdowns = new ConcurrentHashMap<>();
+    private final Map<UUID, Location> countdownStartLoc = new ConcurrentHashMap<>();
     private final Map<UUID, Long> cooldowns = new ConcurrentHashMap<>();
+    private final Set<UUID> rtpBlindnessPlayers = ConcurrentHashMap.newKeySet();
 
     public RtpManager(RtpPlugin plugin) {
         this.plugin = plugin;
@@ -44,22 +53,62 @@ public class RtpManager {
             if (task != null) task.cancel();
         }
         activeCountdowns.clear();
+        countdownStartLoc.clear();
         cooldowns.clear();
+        rtpBlindnessPlayers.clear();
     }
 
     public void onPlayerQuit(UUID uuid) {
         if (uuid == null) return;
         BukkitTask task = activeCountdowns.remove(uuid);
+        countdownStartLoc.remove(uuid);
+        rtpBlindnessPlayers.remove(uuid);
         if (task != null) {
             task.cancel();
+        }
+    }
+
+    public void onPlayerMove(Player player) {
+        if (player == null) return;
+        UUID uuid = player.getUniqueId();
+        BukkitTask task = activeCountdowns.get(uuid);
+        Location start = countdownStartLoc.get(uuid);
+        if (task != null && start != null) {
+            if (start.getWorld() == null || player.getWorld() == null || !player.getWorld().equals(start.getWorld())) {
+                cancelCountdown(uuid, player, "&c&lRTP cancelled because you changed worlds!");
+                return;
+            }
+            if (player.getLocation().distanceSquared(start) > 0.25D) {
+                cancelCountdown(uuid, player, "&c&lRTP cancelled because you moved!");
+            }
+        }
+    }
+
+    public void onPlayerDamaged(Player player) {
+        if (player == null) return;
+        UUID uuid = player.getUniqueId();
+        if (activeCountdowns.containsKey(uuid)) {
+            cancelCountdown(uuid, player, "&c&lRTP cancelled because you took damage!");
+        }
+    }
+
+    private void cancelCountdown(UUID uuid, Player player, String reason) {
+        BukkitTask task = activeCountdowns.remove(uuid);
+        countdownStartLoc.remove(uuid);
+        if (task != null) task.cancel();
+        clearOwnedBlindness(uuid);
+        if (player != null && player.isOnline()) {
+            player.sendMessage(plugin.color(reason));
         }
     }
 
     public void openRtpGui(Player player) {
         if (player == null || !player.isOnline()) return;
 
+        RtpGuiHolder holder = new RtpGuiHolder();
         String title = plugin.color(plugin.getConfig().getString("gui.rtp-title", "&8&lRandom Teleport"));
-        Inventory inv = Bukkit.createInventory(new RtpGuiHolder(), 27, title);
+        Inventory inv = Bukkit.createInventory(holder, 27, title);
+        holder.setInventory(inv);
 
         Material fillerMat = Material.matchMaterial(plugin.getConfig().getString("gui.filler-material", "GRAY_STAINED_GLASS_PANE"));
         if (fillerMat == null) fillerMat = Material.GRAY_STAINED_GLASS_PANE;
@@ -74,6 +123,12 @@ public class RtpManager {
             inv.setItem(i, filler);
         }
 
+        int owSlot = Math.max(0, Math.min(26, plugin.getConfig().getInt("gui.overworld-slot", 11)));
+        int neSlot = Math.max(0, Math.min(26, plugin.getConfig().getInt("gui.nether-slot", 15)));
+        if (owSlot == neSlot) {
+            neSlot = (owSlot + 4) % 27;
+        }
+
         ItemStack overworldItem = new ItemStack(Material.GRASS_BLOCK);
         ItemMeta owMeta = overworldItem.getItemMeta();
         if (owMeta != null) {
@@ -81,7 +136,6 @@ public class RtpManager {
             owMeta.setLore(plugin.msgList("rtp.gui-overworld-lore"));
             overworldItem.setItemMeta(owMeta);
         }
-        int owSlot = Math.max(0, Math.min(26, plugin.getConfig().getInt("gui.overworld-slot", 11)));
         inv.setItem(owSlot, overworldItem);
 
         ItemStack netherItem = new ItemStack(Material.NETHERRACK);
@@ -91,7 +145,6 @@ public class RtpManager {
             neMeta.setLore(plugin.msgList("rtp.gui-nether-lore"));
             netherItem.setItemMeta(neMeta);
         }
-        int neSlot = Math.max(0, Math.min(26, plugin.getConfig().getInt("gui.nether-slot", 15)));
         inv.setItem(neSlot, netherItem);
 
         player.openInventory(inv);
@@ -139,7 +192,11 @@ public class RtpManager {
         }
 
         int blindTicks = Math.max(40, plugin.getConfig().getInt("rtp.blindness-duration-ticks", 140));
-        player.addPotionEffect(new PotionEffect(PotionEffectType.BLINDNESS, blindTicks, 1, false, false, false));
+        if (!player.hasPotionEffect(PotionEffectType.BLINDNESS)) {
+            player.addPotionEffect(new PotionEffect(PotionEffectType.BLINDNESS, blindTicks, 1, false, false, false));
+            rtpBlindnessPlayers.add(uuid);
+        }
+        countdownStartLoc.put(uuid, player.getLocation().clone());
 
         final World finalWorld = targetWorld;
         int startCount = Math.max(1, plugin.getConfig().getInt("rtp.countdown-seconds", 5));
@@ -151,6 +208,8 @@ public class RtpManager {
             public void run() {
                 if (!player.isOnline()) {
                     activeCountdowns.remove(uuid);
+                    countdownStartLoc.remove(uuid);
+                    rtpBlindnessPlayers.remove(uuid);
                     cancel();
                     return;
                 }
@@ -163,6 +222,7 @@ public class RtpManager {
                     secondsLeft--;
                 } else {
                     activeCountdowns.remove(uuid);
+                    countdownStartLoc.remove(uuid);
                     cancel();
                     player.sendMessage(plugin.msg("rtp.searching"));
                     findSafeAndTeleport(player, finalWorld, isNether, 1);
@@ -173,9 +233,11 @@ public class RtpManager {
         activeCountdowns.put(uuid, task);
     }
 
-    private void clearBlindnessSafe(Player player) {
-        if (player == null) return;
-        UUID uuid = player.getUniqueId();
+    private void clearOwnedBlindness(UUID uuid) {
+        if (uuid == null) return;
+        boolean owned = rtpBlindnessPlayers.remove(uuid);
+        if (!owned) return;
+
         Bukkit.getScheduler().runTask(plugin, () -> {
             Player online = Bukkit.getPlayer(uuid);
             if (online != null && online.isOnline()) {
@@ -186,13 +248,14 @@ public class RtpManager {
 
     private void findSafeAndTeleport(Player player, World world, boolean isNether, int attempt) {
         if (player == null || !player.isOnline() || world == null) {
-            clearBlindnessSafe(player);
+            if (player != null) clearOwnedBlindness(player.getUniqueId());
             return;
         }
 
+        UUID uuid = player.getUniqueId();
         int maxAttempts = Math.max(5, plugin.getConfig().getInt("rtp.max-safe-attempts", 15));
         if (attempt > maxAttempts) {
-            clearBlindnessSafe(player);
+            clearOwnedBlindness(uuid);
             player.sendMessage(plugin.msg("rtp.failed-safe"));
             return;
         }
@@ -215,7 +278,7 @@ public class RtpManager {
 
             Bukkit.getScheduler().runTask(plugin, () -> {
                 if (!player.isOnline()) {
-                    clearBlindnessSafe(player);
+                    clearOwnedBlindness(uuid);
                     return;
                 }
 
@@ -224,7 +287,7 @@ public class RtpManager {
                         && world.getWorldBorder().isInside(safeLoc)
                         && !plugin.getRegionManager().isInsideAnyRegion(safeLoc)) {
                     player.teleportAsync(safeLoc).whenComplete((success, tpErr) -> {
-                        clearBlindnessSafe(player);
+                        clearOwnedBlindness(uuid);
                         if (tpErr != null || !Boolean.TRUE.equals(success)) {
                             Bukkit.getScheduler().runTask(plugin, () -> {
                                 if (player.isOnline()) {
@@ -235,7 +298,7 @@ public class RtpManager {
                         }
                         Bukkit.getScheduler().runTask(plugin, () -> {
                             if (player.isOnline()) {
-                                cooldowns.put(player.getUniqueId(), System.currentTimeMillis());
+                                cooldowns.put(uuid, System.currentTimeMillis());
                                 String msg = plugin.msg("rtp.teleported")
                                         .replace("%x%", String.valueOf(safeLoc.getBlockX()))
                                         .replace("%y%", String.valueOf(safeLoc.getBlockY()))
@@ -253,7 +316,7 @@ public class RtpManager {
 
     private int[] randomCircularCoords(int minDist, int maxDist) {
         ThreadLocalRandom rng = ThreadLocalRandom.current();
-        for (int i = 0; i < 8; i++) {
+        for (int i = 0; i < 12; i++) {
             int x = rng.nextInt(-maxDist, maxDist + 1);
             int z = rng.nextInt(-maxDist, maxDist + 1);
             double dist = Math.hypot(x, z);
@@ -261,11 +324,17 @@ public class RtpManager {
                 return new int[]{x, z};
             }
         }
-        double angle = rng.nextDouble(0.0D, Math.PI * 2.0D);
-        double radius = rng.nextDouble(minDist, maxDist);
-        int x = (int) Math.floor(Math.cos(angle) * radius);
-        int z = (int) Math.floor(Math.sin(angle) * radius);
-        return new int[]{x, z};
+        for (int i = 0; i < 12; i++) {
+            double angle = rng.nextDouble(0.0D, Math.PI * 2.0D);
+            double radius = rng.nextDouble(minDist, maxDist);
+            int x = (int) Math.floor(Math.cos(angle) * radius);
+            int z = (int) Math.floor(Math.sin(angle) * radius);
+            double dist = Math.hypot(x, z);
+            if (dist >= minDist && dist <= maxDist) {
+                return new int[]{x, z};
+            }
+        }
+        return new int[]{minDist, 0};
     }
 
     private Location findSafeYInChunk(Chunk chunk, World world, int x, int z, boolean isNether) {
@@ -317,5 +386,5 @@ public class RtpManager {
                 || mat == Material.SNOW
                 || mat == Material.FERN;
     }
-                    }
-                        
+    }
+    
