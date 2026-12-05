@@ -17,7 +17,7 @@ public class ChunkGenManager {
 
     private final RtpPlugin plugin;
     private final Set<CompletableFuture<Chunk>> inFlight = ConcurrentHashMap.newKeySet();
-    private final AtomicInteger generatedCount = new AtomicInteger(0);
+    private final AtomicInteger completedChunksCount = new AtomicInteger(0);
     private final AtomicLong runIdCounter = new AtomicLong(0L);
 
     private volatile long activeRunId = 0L;
@@ -44,7 +44,10 @@ public class ChunkGenManager {
         if (world == null && !Bukkit.getWorlds().isEmpty()) {
             world = Bukkit.getWorlds().get(0);
         }
-        if (world == null) return;
+        if (world == null) {
+            if (sender != null) sender.sendMessage(plugin.color("&c&lTarget world not found!"));
+            return;
+        }
 
         int radiusBlocks = Math.max(256, plugin.getConfig().getInt("chunk-loader.radius-blocks", 2500));
         int maxChunkRadius = radiusBlocks >> 4;
@@ -59,7 +62,7 @@ public class ChunkGenManager {
         curZ = 0;
         dx = 0;
         dz = -1;
-        generatedCount.set(0);
+        completedChunksCount.set(0);
         inFlight.clear();
         running = true;
 
@@ -81,9 +84,10 @@ public class ChunkGenManager {
                     break;
                 }
 
+                // Stop once spiral moves beyond the configured square chunk boundary
                 if (Math.abs(curX) > maxChunkRadius && Math.abs(curZ) > maxChunkRadius) {
                     if (inFlight.isEmpty()) {
-                        int total = generatedCount.get();
+                        int total = completedChunksCount.get();
                         stopGeneration(null, true);
                         Bukkit.broadcast(plugin.msg("chunk.completed").replace("%count%", String.valueOf(total)), "rtp.chunk.admin");
                     }
@@ -93,25 +97,27 @@ public class ChunkGenManager {
                 int targetX = curX;
                 int targetZ = curZ;
 
-                try {
-                    CompletableFuture<Chunk> future = targetWorld.getChunkAtAsync(targetX, targetZ, true);
-                    inFlight.add(future);
+                if (Math.abs(targetX) <= maxChunkRadius && Math.abs(targetZ) <= maxChunkRadius) {
+                    try {
+                        CompletableFuture<Chunk> future = targetWorld.getChunkAtAsync(targetX, targetZ, true);
+                        inFlight.add(future);
 
-                    future.whenComplete((chunk, throwable) -> {
-                        inFlight.remove(future);
-                        if (!running || currentRun != activeRunId) {
-                            return;
-                        }
-                        if (throwable != null) {
-                            plugin.getLogger().warning("Chunk gen failed at (" + targetX + ", " + targetZ + "): " + throwable.getMessage());
-                            return;
-                        }
-                        if (chunk != null) {
-                            generatedCount.incrementAndGet();
-                        }
-                    });
-                } catch (Exception ex) {
-                    plugin.getLogger().warning("Sync error requesting chunk (" + targetX + ", " + targetZ + "): " + ex.getMessage());
+                        future.whenComplete((chunk, throwable) -> {
+                            inFlight.remove(future);
+                            if (!running || currentRun != activeRunId) {
+                                return;
+                            }
+                            if (throwable != null) {
+                                plugin.getLogger().warning("Chunk task failed at (" + targetX + ", " + targetZ + "): " + throwable.getMessage());
+                                return;
+                            }
+                            if (chunk != null) {
+                                completedChunksCount.incrementAndGet();
+                            }
+                        });
+                    } catch (Exception ex) {
+                        plugin.getLogger().warning("Error requesting chunk (" + targetX + ", " + targetZ + "): " + ex.getMessage());
+                    }
                 }
 
                 if (curX == curZ || (curX < 0 && curX == -curZ) || (curX > 0 && curX == 1 - curZ)) {
@@ -135,6 +141,11 @@ public class ChunkGenManager {
         if (genTask != null) {
             genTask.cancel();
             genTask = null;
+        }
+        for (CompletableFuture<Chunk> pending : inFlight) {
+            if (pending != null) {
+                pending.cancel(false);
+            }
         }
         inFlight.clear();
         if (!silent && sender != null) {
